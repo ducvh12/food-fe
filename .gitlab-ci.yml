@@ -1,0 +1,95 @@
+stages:
+  - lint
+  - build
+  - docker
+  - deploy
+
+variables:
+  NODE_ENV: production
+  # Speeds up Puppeteer or OS deps if ever needed
+  # DOCKER_HOST is provided by dind service
+  GIT_DEPTH: "1"
+
+cache:
+  key:
+    files:
+      - package-lock.json
+  paths:
+    - node_modules/
+  policy: pull-push
+
+.default_node_job: &default_node_job
+  image: node:20-alpine
+  before_script:
+    - npm ci --no-audit --no-fund
+
+lint:
+  stage: lint
+  <<: *default_node_job
+  script:
+    - npm run lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+build:
+  stage: build
+  <<: *default_node_job
+  script:
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+# Build and push Docker image to GitLab Registry
+# Requires the runner with docker + dind enabled
+# and project Container Registry activated
+image_build:
+  stage: docker
+  image: docker:27
+  services:
+    - name: docker:27-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_DRIVER: overlay2
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - docker info
+    - |
+      if [ -z "$CI_REGISTRY_IMAGE" ]; then
+        echo "CI_REGISTRY_IMAGE is not set. Ensure GitLab Container Registry is enabled." >&2
+        exit 1
+      fi
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - IMAGE_TAG=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
+    - docker build -t "$CI_REGISTRY_IMAGE:$IMAGE_TAG" -t "$CI_REGISTRY_IMAGE:latest" .
+    - docker push "$CI_REGISTRY_IMAGE:$IMAGE_TAG"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "main" ] || [ -n "$CI_COMMIT_TAG" ]; then
+        docker push "$CI_REGISTRY_IMAGE:latest"
+      fi
+  needs:
+    - job: build
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+# Manual deploy placeholder
+deploy_production:
+  stage: deploy
+  image: alpine:3.20
+  needs:
+    - image_build
+  environment:
+    name: production
+    url: https://your-frontend.example.com
+  script:
+    - echo "Implement deployment here (e.g., kubectl apply, ssh, or helm)."
+  when: manual
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
